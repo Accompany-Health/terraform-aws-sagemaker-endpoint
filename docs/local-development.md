@@ -33,7 +33,14 @@ The module includes Terraform native test files in `tests/`:
 terraform test
 ```
 
-Tests require valid AWS credentials since they validate against the AWS provider schema.
+`tests/01_mandatory.tftest.hcl` plans and applies `examples/jumpstart_rte`, so it needs valid AWS credentials and creates real resources.
+
+`tests/02_serverless_unit.tftest.hcl` is plan-only against mocked providers (Terraform >= 1.7) and needs no credentials:
+
+```bash
+terraform init -backend=false
+terraform test -filter=tests/02_serverless_unit.tftest.hcl
+```
 
 ## Pre-commit Hooks
 
