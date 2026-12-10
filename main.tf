@@ -4,6 +4,7 @@ resource "random_string" "solution_suffix" {
   length  = 4
   special = false
   upper   = false
+  keepers = var.name_suffix_keepers
 }
 
 # – SageMaker model –
@@ -105,6 +106,13 @@ resource "aws_sagemaker_model" "sagemaker_model" {
   }
   enable_network_isolation = var.enable_network_isolation
   tags                     = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = var.sg_role_arn == null || length(var.execution_role_policy_statements) == 0
+      error_message = "execution_role_policy_statements only applies to the execution role this module creates; attach those permissions to the role passed in sg_role_arn instead."
+    }
+  }
 }
 
 # – SageMaker endpoint configuration –
@@ -131,10 +139,40 @@ resource "aws_sagemaker_endpoint_configuration" "sagemaker_endpoint_config" {
     variant_name                           = var.production_variant.variant_name
     volume_size_in_gb                      = var.production_variant.volume_size_in_gb
     initial_variant_weight                 = 1.0
+
+    dynamic "serverless_config" {
+      for_each = var.production_variant.serverless_config != null ? [var.production_variant.serverless_config] : []
+      content {
+        memory_size_in_mb       = serverless_config.value.memory_size_in_mb
+        max_concurrency         = serverless_config.value.max_concurrency
+        provisioned_concurrency = serverless_config.value.provisioned_concurrency
+      }
+    }
   }
 
   kms_key_arn = var.kms_key_arn
   tags        = var.tags
+
+  lifecycle {
+    # Serverless Inference feature exclusions:
+    # https://docs.aws.amazon.com/sagemaker/latest/dg/serverless-endpoints.html
+    precondition {
+      condition     = var.production_variant.serverless_config == null || var.autoscaling_config == null
+      error_message = "autoscaling_config applies to instance-backed variants only; it cannot be combined with production_variant.serverless_config (use max_concurrency / provisioned_concurrency instead)."
+    }
+    precondition {
+      condition     = var.production_variant.serverless_config == null || !var.enable_network_isolation
+      error_message = "Serverless endpoints do not support network isolation; set enable_network_isolation = false with production_variant.serverless_config."
+    }
+    precondition {
+      condition     = var.production_variant.serverless_config == null || length(var.containers) == 1
+      error_message = "Serverless endpoints do not support inference pipelines; pass exactly one container with production_variant.serverless_config."
+    }
+    precondition {
+      condition     = var.production_variant.serverless_config == null || alltrue([for c in var.containers : c.mode != "MultiModel"])
+      error_message = "Serverless endpoints do not support multi-model containers; use mode = \"SingleModel\" with production_variant.serverless_config."
+    }
+  }
 }
 
 # – SageMaker endpoint –
@@ -143,6 +181,13 @@ resource "aws_sagemaker_endpoint" "sagemaker_endpoint" {
   name                 = var.endpoint_name
   endpoint_config_name = aws_sagemaker_endpoint_configuration.sagemaker_endpoint_config.name
   tags                 = var.tags
+
+  # The endpoint pulls the image and model artifacts with the execution role, so
+  # its permissions must exist before the endpoint is created or updated.
+  depends_on = [
+    aws_iam_role_policy_attachment.sg_policy_attachment,
+    aws_iam_role_policy.sg_endpoint_inline,
+  ]
 }
 
 # – AutoScaling –
