@@ -108,6 +108,10 @@ resource "aws_sagemaker_model" "sagemaker_model" {
   tags                     = var.tags
 
   lifecycle {
+    # New versions get new names (name_suffix_keepers), so create the replacement before
+    # destroying the old one: the endpoint keeps a valid model until it has moved over.
+    create_before_destroy = true
+
     precondition {
       condition     = var.sg_role_arn == null || length(var.execution_role_policy_statements) == 0
       error_message = "execution_role_policy_statements only applies to the execution role this module creates; attach those permissions to the role passed in sg_role_arn instead."
@@ -154,6 +158,9 @@ resource "aws_sagemaker_endpoint_configuration" "sagemaker_endpoint_config" {
   tags        = var.tags
 
   lifecycle {
+    # Same as the model: the endpoint must never point at a deleted config mid-rollout.
+    create_before_destroy = true
+
     # Serverless Inference feature exclusions:
     # https://docs.aws.amazon.com/sagemaker/latest/dg/serverless-endpoints.html
     precondition {
